@@ -1,0 +1,134 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>对单台 · Offline Order Check</title>
+<style>
+:root{font:16px/1.55 system-ui,sans-serif;color:#172f32;background:#eaf0e9;accent-color:#075744}*{box-sizing:border-box}body{margin:0}main{max-width:1080px;margin:auto;padding:46px 22px 70px}h1{font-size:clamp(2.6rem,7vw,4.9rem);letter-spacing:-.08em;line-height:1;margin:15px 0}h2,p{margin:0}.hero{margin-bottom:30px}.eyebrow{font:700 12px/1.4 ui-monospace,monospace;letter-spacing:.17em;color:#075744}.hero p{font-size:1.08rem;color:#445959;margin:14px 0 18px}.pair,.maps{display:grid;grid-template-columns:1fr 1fr;gap:14px}.panel{border:1px solid #c4d4cc;background:#fbfdf8;border-radius:18px;padding:20px;margin-bottom:14px}.drop{display:block;padding:16px;border:1px dashed #72958b;border-radius:11px;margin:12px 0;overflow-wrap:anywhere}.drop.over{background:#c9f0d9}.drop input{width:100%;font-size:inherit}.hint,small{color:#4a615e}.mapping label{display:block;margin-top:8px}select{padding:7px;border:1px solid #9bb2aa;border-radius:8px;background:white;font:inherit;width:100%;color:inherit}.actions,.filters{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:12px 0}button{border:1px solid #0f5b49;border-radius:9px;background:#fff;color:#0b5443;padding:8px 13px;font:inherit;cursor:pointer}button.primary,button[aria-pressed="true"]{background:#075744;color:white}button:disabled{opacity:.45;cursor:not-allowed}.summary{font-weight:650;margin-top:10px}.viewport{overflow:auto;max-height:520px}table{width:100%;border-collapse:collapse;text-align:left;font-size:.92rem}td,th{padding:9px 8px;border-bottom:1px solid #dce5df;white-space:nowrap}th{position:sticky;top:0;background:#e8f0e9}td:nth-child(2){font-family:ui-monospace,monospace}td:nth-child(6){white-space:normal;min-width:130px}.error{color:#9a2d24;min-height:1.4em}footer{color:#465d57;font-size:.9rem}a:focus,button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #bf5f00;outline-offset:2px}[hidden]{display:none!important}@media(max-width:660px){.pair,.maps{grid-template-columns:1fr}main{padding-top:28px}}
+</style>
+<main><header class="hero"><div class="eyebrow">OFFLINE ORDER CHECK / V0.2</div><h1>对单台</h1><p>把店铺订单和仓库记录摆在一起。不用上传，就能找出漏单、重复单和金额差。</p><button id="demo" type="button">用模拟订单试一下</button> <button id="splitDemo" type="button">试分包与退款</button></header>
+<div class="pair">
+<section class="panel"><h2>01 · 店铺订单</h2><label id="drop0" class="drop">选择或拖入店铺 CSV <input id="file0" type="file" accept=".csv,text/csv"></label><p id="state0" class="hint">尚未载入</p><div id="map0" class="mapping" hidden><label>订单号列<select id="k0"></select></label><label>金额列<select id="m0"></select></label></div></section>
+<section class="panel"><h2>02 · 仓库记录</h2><label id="drop1" class="drop">选择或拖入仓库 CSV <input id="file1" type="file" accept=".csv,text/csv"></label><p id="state1" class="hint">尚未载入</p><div id="map1" class="mapping" hidden><label>订单号列<select id="k1"></select></label><label>金额列<select id="m1"></select></label></div></section>
+</div>
+<section class="panel" aria-labelledby="heading"><h2 id="heading">03 · 核对结果</h2><div class="actions"><button class="primary" id="run" type="button" disabled>开始核对</button><label title="只有确认同一订单的多行是分包、商品行或负数退款时才启用"><input id="group" type="checkbox"> 多行金额按订单汇总</label><button id="save" type="button" disabled>导出全部异常 CSV</button></div><p id="err" class="error" role="alert"></p><div id="results" hidden><p id="summary" class="summary" aria-live="polite"></p><div id="filters" class="filters" role="group" aria-label="筛选结果"></div><div class="viewport"><table><thead><tr><th>状态</th><th>订单号</th><th>店铺金额</th><th>仓库金额</th><th>差额（店−仓）</th><th>来源数据行（店／仓）</th><th>说明</th></tr></thead><tbody id="rows"></tbody></table></div><p class="hint" id="notice"></p><button id="more" type="button" hidden>再显示 100 条</button></div></section>
+<footer>支持逗号分隔 CSV（UTF-8 / GB18030），每份最多 10 MiB、5 万条数据。金额按人民币分核对。来源从表头后第一条非空数据计数，不是编辑器物理行号。只有确认多行是明细而非重复导入时才勾选汇总。若来自 Excel，请先导出 CSV。订单号中的前导零只有在源 CSV 里仍存在才能保留。</footer></main>
+<script id="core">
+const core=(()=>{
+const labels={matched:'相符',difference:'金额不同',duplicate:'订单号重复',left:'仅店铺有',right:'仅仓库有',invalid:'金额无效',blank:'缺订单号'};
+function decode(bytes){try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes)}catch{try{return new TextDecoder('gb18030',{fatal:true}).decode(bytes)}catch{throw Error('无法识别编码，请另存为 UTF-8 CSV。')}}}
+function parse(s){
+ s=s.replace(/^\uFEFF/,'');const raw=[];let row=[],cell='',state=0;
+ const field=()=>{row.push(cell);cell='';state=0};
+ const line=()=>{field();if(row.some(x=>x.trim()!=='')){raw.push(row);if(raw.length>50001)throw Error('超过 5 万条数据，请拆分后核对。')}row=[]};
+ for(let i=0;i<s.length;i++){const k=s[i];
+  if(state===2){if(k==='"'){if(s[i+1]==='"'){cell+='"';i++}else state=3}else cell+=k;continue}
+  if(k===','){field();continue}
+  if(k==='\r'||k==='\n'){if(k==='\r'&&s[i+1]==='\n')i++;line();continue}
+  if(state===3)throw Error('CSV 引号结束后有多余字符。');
+  if(k==='"'){if(state!==0)throw Error('CSV 引号位置无效。');state=2;continue}
+  cell+=k;state=1;
+ }
+ if(state===2)throw Error('CSV 有未闭合的引号。');
+ if(cell||row.length||state)line();
+ const headers=(raw.shift()||[]).map((x,i)=>x.trim()||('列 '+(i+1)));
+ if(headers.length<2)throw Error('需要至少两列，请检查文件是否为逗号分隔 CSV。');
+ const invalid=raw.findIndex(x=>x.length!==headers.length);
+ if(invalid!==-1)throw Error('第 '+(invalid+1)+' 条数据的列数与表头不同。');
+ return {headers,rows:raw};
+}
+function cents(x){
+ let t=String(x).trim().replace(/^([+-]?)[¥￥]\s*/,'$1');
+ if(!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(t))return null;
+ const sign=t[0]==='-'?-1n:1n;
+ const [whole,frac='']=t.replace(/^[+-]/,'').replaceAll(',','').split('.');
+ return sign*(BigInt(whole)*100n+BigInt(frac.padEnd(2,'0')));
+}
+function format(x){if(x===null)return '';const n=x<0n?-x:x;return (x<0n?'-':'')+n/100n+'.'+String(n%100n).padStart(2,'0')}
+function compare(a,b,ma,mb,{group=false}={}){
+ const result=[], groups=new Map();
+ const add=(table,[id,amt],side)=>{table.rows.forEach((row,i)=>{
+  const key=row[id].trim(), value=cents(row[amt]);
+  if(!key){result.push({type:'blank',key:'',left:side===0?format(value):'',right:side===1?format(value):'',delta:null,leftRows:side===0?String(i+1):'',rightRows:side===1?String(i+1):'',note:(side===0?'店铺':'仓库')+'第 '+(i+1)+' 条数据'});return}
+  if(!groups.has(key))groups.set(key,[[],[]]);
+  groups.get(key)[side].push({value,raw:row[amt],line:i+1});
+ })};
+ add(a,ma,0);add(b,mb,1);
+ const blanks=result.splice(0);
+ const show=list=>list.slice(0,5).map(x=>x.value===null?x.raw:format(x.value)).join(' / ')+(list.length>5?' …':'');
+ for(const [key,[l,r]] of groups){
+  const sum=list=>list.length&&list.every(v=>v.value!==null)?list.reduce((a,v)=>a+v.value,0n):null;
+  const x=group?sum(l):l[0]?.value??null,y=group?sum(r):r[0]?.value??null;
+  let type,note='',delta=null;
+  if(!group&&(l.length>1||r.length>1)){type='duplicate';note='店 '+l.length+' 条 / 仓 '+r.length+' 条，不自动抵消'}
+  else if(!l.length||!r.length){type=l.length?'left':'right';if((l.length?x:y)===null)note='金额格式也需核查'}
+  else if(x===null||y===null){type='invalid';note='金额需为数字，最多两位小数'}
+  else{delta=x-y;type=delta===0n?'matched':'difference'}
+  if(group&&(l.length>1||r.length>1))note=(note?note+'；':'')+'按订单汇总：店 '+l.length+' 条 / 仓 '+r.length+' 条';
+  result.push({type,key,left:group&&x!==null?format(x):show(l),right:group&&y!==null?format(y):show(r),delta,note,leftRows:l.map(v=>v.line).join(', '),rightRows:r.map(v=>v.line).join(', ')});
+ }
+ // Keep missing-key records in source order before right-only additions.
+ const n=result.findIndex(x=>x.type==="right");return n<0?result.concat(blanks):result.slice(0,n).concat(blanks,result.slice(n));
+}
+const protect=x=>{const s=String(x??'');return '"'+(/^\s*[=+\-@]/.test(s)?("'"+s):s).replaceAll('"','""')+'"'};
+const quote=x=>'"'+String(x??'').replaceAll('"','""')+'"';
+function report(records){return '\uFEFF'+['状态,订单号,店铺金额,仓库金额,差额（店铺减仓库）,店铺数据行,仓库数据行,说明',...records.filter(x=>x.type!=='matched').map(x=>[quote(labels[x.type]),protect(x.key),protect(x.left),protect(x.right),quote(format(x.delta)),quote(x.leftRows),quote(x.rightRows),protect(x.note)].join(','))].join('\r\n')+'\r\n'}
+return {labels,decode,parse,cents,format,compare,report};
+})();
+</script>
+<script>
+const $=id=>document.getElementById(id);
+const tables=[null,null], generation=[0,0];let results=[],view='exceptions',limit=100;
+const shop='订单号,应收金额,备注\n000741,129.90,标准\n000742,52.50,核实优惠\n000743,18.80,待发货\n000744,89.00,重复样例\n000744,89.00,重复样例\n000745,25.00,标准\n000747,未录,待填';
+const warehouse='单号,实收金额\n000741,129.90\n000742,55.00\n000744,89.00\n000745,25.00\n000746,70.00\n000747,20.00';
+function clearResult(){results=[];$('results').hidden=true;$('save').disabled=true;$('err').textContent='';$('run').disabled=!tables.every(Boolean)}
+function setTable(i,t,name){
+ tables[i]=t;const k=$('k'+i),m=$('m'+i);
+ for(const sel of [k,m])sel.replaceChildren(...t.headers.map((x,j)=>new Option(x+' · 第 '+(j+1)+' 列',j)));
+ const pick=re=>t.headers.findIndex(x=>re.test(x));
+ k.value=String(Math.max(0,pick(/订单号|单号|order[\s_]*(id|no)|^id$/i)));
+ const guess=pick(/金额|应收|实收|amount|total/i);m.value=String(guess>=0&&String(guess)!==k.value?guess:k.value==='0'?1:0);
+ $('map'+i).hidden=false;$('state'+i).textContent=name+' · '+t.rows.length+' 条';
+ clearResult();
+}
+async function load(i,f){
+ if(!f)return;const ticket=++generation[i];tables[i]=null;$('map'+i).hidden=true;$('state'+i).textContent='正在读取…';clearResult();
+ try{if(f.size>10*1024*1024)throw Error('文件超过 10 MiB。');const data=await f.arrayBuffer();if(ticket===generation[i])setTable(i,core.parse(core.decode(data)),f.name)}
+ catch(e){if(ticket===generation[i])$('state'+i).textContent='未载入：'+e.message}
+}
+for(let i=0;i<2;i++){
+ const inp=$('file'+i), d=$('drop'+i);
+ inp.onchange=()=>{load(i,inp.files[0]);inp.value=''};
+ d.ondragover=e=>{e.preventDefault();d.classList.add('over')};
+ d.ondragleave=()=>d.classList.remove('over');
+ d.ondrop=e=>{e.preventDefault();d.classList.remove('over');load(i,e.dataTransfer.files[0])};
+ $('k'+i).onchange=$('m'+i).onchange=clearResult;
+}
+function display(){
+ const filtered=results.filter(x=>view==='all'||(view==='exceptions'?x.type!=='matched':x.type===view));
+ $('rows').replaceChildren(...filtered.slice(0,limit).map(x=>{
+  const tr=document.createElement('tr');for(const value of [core.labels[x.type],x.key||'（空白）',x.left||'—',x.right||'—',x.delta===null?'—':core.format(x.delta),(x.leftRows||'—')+' ／ '+(x.rightRows||'—'),x.note]){const td=document.createElement('td');td.textContent=value;tr.append(td)}return tr;
+ }));
+ $('more').hidden=limit>=filtered.length;
+ $('notice').textContent=filtered.length?'显示 '+Math.min(limit,filtered.length)+' / '+filtered.length+' 条；导出不受筛选影响。':'这个筛选下没有记录。';
+ for(const b of $('filters').children)b.setAttribute('aria-pressed',String(b.dataset.filter===view));
+}
+function run(){
+ if(!tables.every(Boolean))return;clearResult();
+ const maps=[0,1].map(i=>[Number($('k'+i).value),Number($('m'+i).value)]);
+ if(maps.some(([k,m])=>k===m)){$('err').textContent='订单号列和金额列不能相同。';return}
+ results=core.compare(...tables,...maps,{group:$('group').checked===true});view='exceptions';limit=100;
+ const counts=Object.fromEntries(Object.keys(core.labels).map(k=>[k,0]));
+ results.forEach(x=>counts[x.type]++);
+ const n=results.length-counts.matched;$('summary').textContent=counts.matched+' 条相符 · '+n+' 条需处理';
+ $('filters').replaceChildren(...[['exceptions','仅异常 '+n],['all','全部 '+results.length],...Object.entries(core.labels).filter(([k])=>counts[k]).map(([k,label])=>[k,label+' '+counts[k]])].map(([k,label])=>{
+   const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.filter=k;b.onclick=()=>{view=k;limit=100;display()};return b;
+ }));
+ $('results').hidden=false;$('save').disabled=!n;display();
+}
+$('demo').onclick=()=>{generation[0]++;generation[1]++;$('group').checked=false;setTable(0,core.parse(shop),'模拟店铺.csv');setTable(1,core.parse(warehouse),'模拟仓库.csv');run()};
+$('splitDemo').onclick=()=>{generation[0]++;generation[1]++;$('group').checked=true;setTable(0,core.parse("订单号,应收金额,类型\n00100,70.20,第一件\n00100,29.80,第二件\n00100,-10.00,退款\n00101,36.00,单件\n00102,20.00,单件\n00103,未录,待核对\n"),"模拟-split-shop.csv");setTable(1,core.parse("单号,实收金额\n00100,90.00\n00101,38.00\n00103,20.00\n00104,20.00\n"),"模拟-split-warehouse.csv");run()};
+$('group').onchange=clearResult;$('run').onclick=run;$('more').onclick=()=>{limit+=100;display()};
+$('save').onclick=()=>{
+ const url=URL.createObjectURL(new Blob([core.report(results)],{type:'text/csv;charset=utf-8'}));
+ const a=document.createElement('a');a.href=url;a.download='订单对账-异常清单.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+</script></html>
